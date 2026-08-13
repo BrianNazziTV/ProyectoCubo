@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Proyecto Cubo — by BrianNazziTV</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<!-- ══ HUD de juego (IDs exactos de ui.js) ══ -->
+<div id="hud" class="hidden">
+  <div id="hud-top">
+    <div id="progress-wrap"><div id="progress-fill"></div></div>
+    <span id="progress-text">0%</span>
+    <div id="hud-stats">
+      <span id="attempts-hud">Intento 1</span>
+      <span id="coins-hud">🪙 <i></i><i></i><i></i></span>
+      <span id="perf-hud">FPS · -- Hz</span>
+      <button id="hud-mute" class="hud-icon" type="button" title="Silenciar">🔊</button>
+    </div>
+  </div>
+  <div id="hint">saltar <span class="key">ESPACIO</span> <span class="key">↑</span> <span class="key">CLIC</span> · otros <span class="key">R</span> <span class="key">P</span> <span class="key">M</span></div>
+</div>
+
+<!-- ══ Menú principal ══ -->
+<div id="menu">
+  <div class="menu-inner">
+    <span class="badge" id="badge-level">NIVEL 1 · VOLTAJE · NORMAL</span>
+    <h1 class="title">PROYECTO<span>CUBO</span></h1>
+    <div class="subtitle">by BrianNazziTV</div>
+
+    <div id="workshop">
+      <div class="tabs">
+        <button class="tab active" id="tab-cube" type="button">CUBO</button>
+        <button class="tab" id="tab-ship" type="button">NAVE</button>
+      </div>
+      <div id="skin-row">
+        <button class="skin-arrow" id="skin-prev" type="button">◀</button>
+        <canvas id="skin-preview" width="120" height="120"></canvas>
+        <button class="skin-arrow" id="skin-next" type="button">▶</button>
+      </div>
+      <div id="skin-name">—</div>
+    </div>
+
+    <div class="level-card">
+      <div class="lc-head">
+        <span class="lc-name" id="lc-name">VOLTAJE</span>
+        <span class="lc-best" id="lc-best">🏆 0%</span>
+      </div>
+      <div class="lc-bar"><div class="lc-fill" id="lc-fill"></div></div>
+      <div class="lc-foot">
+        <span class="lc-coins" id="lc-coins"><i></i><i></i><i></i><b>0/3 monedas</b></span>
+        <span id="lc-attempts">🔁 0 intentos</span>
+      </div>
+      <div class="menu-play">
+        <button id="btn-play" class="btn btn-big btn-play" type="button">▶ JUGAR</button>
+        <button id="btn-editor" class="btn btn-editor" type="button">🛠 EDITOR</button>
+      </div>
+    </div>
+
+    <div class="menu-footer">
+      CLIC / ESPACIO para saltar · mantén para encadenar · en la nave, mantén para volar<br>
+      <small>100% canvas + webaudio · sin assets · editor de niveles · música por nivel</small>
+    </div>
+  </div>
+</div>
+<!-- Nota: el botón 👤 de cuenta lo crea ui.js dinámicamente (no ponerlo estático) -->
+
+<!-- ══ Volumen (ui.js: vol-toggle / vol-pop) ══ -->
+<button id="vol-toggle" class="vol-fab" type="button" title="Volumen">🔊</button>
+<div id="vol-pop" class="vol-pop hidden">
+  <div class="vol-head">VOLUMEN</div>
+  <div class="vol-row"><span class="vol-ico">🎵</span><input id="vol-music" class="vol-slider music" type="range" min="0" max="100" value="90"><span class="vol-val" id="vol-music-val">90</span></div>
+  <div class="vol-row"><span class="vol-ico">🔔</span><input id="vol-sfx" class="vol-slider sfx" type="range" min="0" max="100" value="90"><span class="vol-val" id="vol-sfx-val">90</span></div>
+  <button id="vol-mute" class="vol-mute" type="button">🔇 SILENCIAR TODO</button>
+</div>
+
+<!-- ══ Pausa (ui.js: pvol-*) ══ -->
+<div id="pause" class="overlay hidden">
+  <div class="panel">
+    <h2>PAUSA</h2>
+    <button id="btn-resume" class="btn" type="button">REANUDAR</button>
+    <button id="btn-restart" class="btn" type="button">REINICIAR</button>
+    <button id="btn-menu" class="btn" type="button">MENÚ</button>
+    <div class="pause-vol">
+      <div class="vol-head">VOLUMEN</div>
+      <div class="vol-row"><span class="vol-ico">🎵</span><input id="pvol-music" class="vol-slider music" type="range" min="0" max="100" value="90"><span class="vol-val" id="pvol-music-val">90</span></div>
+      <div class="vol-row"><span class="vol-ico">🔔</span><input id="pvol-sfx" class="vol-slider sfx" type="range" min="0" max="100" value="90"><span class="vol-val" id="pvol-sfx-val">90</span></div>
+      <button id="pvol-mute" class="vol-mute" type="button">🔇 SILENCIAR TODO</button>
+    </div>
+    <div class="key-hint"><span class="key">P</span> / <span class="key">ESC</span> para reanudar</div>
+  </div>
+</div>
+
+<!-- ══ Victoria (ui.js: btn-menu2) ══ -->
+<div id="victory" class="overlay hidden">
+  <div class="panel panel-win">
+    <h2>¡NIVEL COMPLETADO!</h2>
+    <div id="new-record" class="hidden">★ ¡NUEVO RÉCORD! ★</div>
+    <div class="stats-grid">
+      <div><b id="st-attempts">0</b><span>Intentos</span></div>
+      <div><b id="st-coins">0/3</b><span>Monedas</span></div>
+      <div><b id="st-jumps">0</b><span>Saltos</span></div>
+      <div><b id="st-time">0s</b><span>Tiempo</span></div>
+    </div>
+    <div class="btn-row">
+      <button id="btn-again" class="btn" type="button">OTRA VEZ</button>
+      <button id="btn-menu2" class="btn" type="button">MENÚ</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ Splash (ui.js reemplaza .splash-cube por un canvas animado) ══ -->
+<div id="splash" class="splash hidden">
+  <div class="splash-inner">
+    <span class="splash-cube">🟨</span>
+    <h1 class="splash-title">PROYECTO<span>CUBO</span></h1>
+    <div class="splash-cta">
+      <span class="key blink">CLIC</span> · <span class="key blink">ESPACIO</span> · <span class="key blink">TAP</span> PARA ENTRAR
+      <span class="splash-go">▶</span>
+    </div>
+    <div class="splash-note">🔊 activá el audio para la experiencia completa</div>
+  </div>
+</div>
+
+<!-- ══ Scripts (orden de dependencias) ══ -->
+<script src="config.js"></script>
+<script src="resources.js"></script>
+<script src="level.js"></script>      <!-- ANTES de level1/2 (define PC.LevelDSL) -->
+<script src="level1.js"></script>
+<script src="level2.js"></script>
+<script src="audio.js"></script>
+<script src="particles.js"></script>
+<script src="state.js"></script>
+<script src="input.js"></script>
+<script src="cubo.js"></script>
+<script src="nave.js"></script>
+<script src="flecha.js"></script>
+<script src="ufo.js"></script>
+<script src="araña.js"></script>
+<script src="bola.js"></script>
+<script src="portales.js"></script>
+<script src="camera.js"></script>     <!-- ✔ cámara estilo GD (clamp de inicio) -->
+<script src="player.js"></script>
+<script src="render.js"></script>
+<script src="ui.js"></script>
+<script src="editor.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
