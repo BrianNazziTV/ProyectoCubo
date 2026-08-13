@@ -1,9 +1,13 @@
 /* ════════════════════════════════════════════
-PROYECTO CUBO · editor.js  [categorias con teclas 1-5]
-· onKey(): Digit1..Digit5 abren/cierran TERRENO/SALTO/PORTAL/NAVEG/HERRAM.
-· Mantiene: paleta por categorias, FAKE, bloque 1x1 al clic, rastro
-  visible en play + guardado al STOP, camara GD, FAB PROBAR⇄STOP,
-  opacidad, MOVER con handles, spawn PELIGRO, modales, waveform.
+PROYECTO CUBO · editor.js  [PANEL ⚙ POR OBJETO + ORBES/PADS DE GRAVEDAD]
+· NUEVO: con MOVER, clic al objeto = seleccionar; clic al ⚙ = ventanita
+  de ajustes (ROTACIÓN 0-360 con botones, OPACIDAD %, FAKE en bloques,
+  dirección de GRAVEDAD en orbes/pads G). Cambios al instante.
+· NUEVO: herramientas ORBE G↑/G↓ y PAD G↑/G↓ (azul = normal, fucsia = invertida).
+· drawObj respeta rot (gira sobre su centro) y op (alpha por objeto).
+· Mantiene: categorías con teclas 1-5, FAKE, bloque 1x1 al clic, rastro
+  visible en play + guardado al STOP, cámara GD en PROBAR, FAB toggle,
+  opacidad global, MOVER con handles, spawn PELIGRO, modales, waveform.
 ════════════════════════════════════════════ */
 window.PC = window.PC || {};
 PC.Editor = (function(){
@@ -22,6 +26,7 @@ let lastNonErase = 'spike';
 let edObjs = [];
 let selObj = null;
 let edOpacity = 1;
+let curOp = 1;
 const cursor = { gx: 0, gy: 0, px: 0, py: 0, inside: false, waveT: null };
 const drag = { active:false, button:0, mode:null, handle:null, lastX:0, lastY:0,
   start:null, cur:null, moving:null, offGX:0, offGY:0,
@@ -54,8 +59,12 @@ const TOOLS = [
   { id:'orbY',      label:'ORBE AM',  cat:'SALTO',   palette:true },
   { id:'orbP',      label:'ORBE RO',  cat:'SALTO',   palette:true },
   { id:'orbR',      label:'ORBE RJ',  cat:'SALTO',   palette:true },
+  { id:'orbGU',     label:'ORBE G↑',  cat:'SALTO',   palette:true },
+  { id:'orbGD',     label:'ORBE G↓',  cat:'SALTO',   palette:true },
   { id:'padY',      label:'PAD AM',   cat:'SALTO',   palette:true },
   { id:'padP',      label:'PAD RO',   cat:'SALTO',   palette:true },
+  { id:'padGU',     label:'PAD G↑',   cat:'SALTO',   palette:true },
+  { id:'padGD',     label:'PAD G↓',   cat:'SALTO',   palette:true },
   { id:'coin',      label:'MONEDA',   cat:'SALTO',   palette:true },
   { id:'pShip',     label:'P.NAVE',   cat:'PORTAL',  palette:true },
   { id:'pCube',     label:'P.CUBO',   cat:'PORTAL',  palette:true },
@@ -80,6 +89,13 @@ const PORTAL_TOOL_MODE = { pShip:'ship', pCube:'cube', pWave:'wave', pUfo:'ufo',
 function toolById(id){ return TOOLS.find(t => t.id === id); }
 function curTool(){ return toolById(selected) || toolById('spike'); }
 const curSize = { saw:1, portal:3, speed:3 };
+function objColor(o){
+  if (o.col) return o.col;
+  if (o.color === 'gUp') return '#5e9dff';
+  if (o.color === 'gDown') return '#ff5edb';
+  const base = (o.t === 'orb') ? (C.ORB_COLORS && C.ORB_COLORS[o.color]) : (C.PAD_COLORS && C.PAD_COLORS[o.color]);
+  return base || '#ffd23f';
+}
 function makeObj(id, gx, gy){
   const y = Math.max(0, gy);
   if (PORTAL_TOOL_MODE[id]) return { t:'portal', x:gx, y:y, mode:PORTAL_TOOL_MODE[id], h: curSize.portal };
@@ -91,8 +107,12 @@ function makeObj(id, gx, gy){
     case 'orbY':      return { t:'orb',   x:gx, y:y, color:'yellow' };
     case 'orbP':      return { t:'orb',   x:gx, y:y, color:'pink' };
     case 'orbR':      return { t:'orb',   x:gx, y:y, color:'red' };
+    case 'orbGU':     return { t:'orb',   x:gx, y:y, color:'gUp',   gdir:1 };
+    case 'orbGD':     return { t:'orb',   x:gx, y:y, color:'gDown', gdir:-1 };
     case 'padY':      return { t:'pad',   x:gx, y:y, color:'yellow' };
     case 'padP':      return { t:'pad',   x:gx, y:y, color:'pink' };
+    case 'padGU':     return { t:'pad',   x:gx, y:y, color:'gUp',   gdir:1 };
+    case 'padGD':     return { t:'pad',   x:gx, y:y, color:'gDown', gdir:-1 };
     case 'coin':      return coinCount() < 3 ? { t:'coin', x:gx, y:y, id: nextCoinId() } : null;
     case 'gravDown':  return { t:'grav',  x:gx, y:y, dir:-1, h:5 };
     case 'gravUp':    return { t:'grav',  x:gx, y:y, dir:1,  h:5 };
@@ -233,6 +253,10 @@ function buildLevel(){
   return PC.parseLevel(def);
 }
 function near(ax, ay, bx, by){ const dx = ax - bx, dy = ay - by; return dx*dx + dy*dy <= 14*14; }
+function gearPos(o){
+  const s = sizeOf(o);
+  return { x: sx(o.x + s[0]) + 16, y: sy(o.y + s[1]) - 16 };
+}
 function handlePoints(o){
   const pts = [];
   if (o.t === 'block'){
@@ -273,6 +297,54 @@ function drawHandles(o){
     ctx.strokeRect(p.x - 6, p.y - 6, 12, 12);
   }
   ctx.restore();
+}
+/* ✔ ventanita de ajustes por objeto */
+function openObjSettings(o){
+  const isBlock = o.t === 'block';
+  const isGOP = (o.t === 'orb' || o.t === 'pad') && (o.color === 'gUp' || o.color === 'gDown');
+  const rot0 = o.rot || 0;
+  const op0 = Math.round((o.op == null ? 1 : o.op) * 100);
+  const body = openModal(
+    '<h3 class="ed-modal-h">⚙ Ajustes del objeto</h3>' +
+    '<div class="ed-modal-row" style="margin-bottom:8px">' +
+    '<label style="font-size:.8rem;color:var(--ink-dim);min-width:80px">ROTACIÓN</label>' +
+    '<input id="os-rot" type="range" min="0" max="360" step="15" value="' + rot0 + '" style="flex:1;accent-color:var(--cyan)">' +
+    '<span id="os-rotv" style="font:700 12px ui-monospace,monospace;color:var(--ink-dim);min-width:44px;text-align:right">' + rot0 + '°</span></div>' +
+    '<div class="ed-modal-row" style="margin-bottom:10px">' +
+    '<button class="ed-btn" id="os-r15m" type="button">-15°</button>' +
+    '<button class="ed-btn" id="os-r90m" type="button">-90°</button>' +
+    '<button class="ed-btn" id="os-r0" type="button">0°</button>' +
+    '<button class="ed-btn" id="os-r90p" type="button">+90°</button>' +
+    '<button class="ed-btn" id="os-r15p" type="button">+15°</button></div>' +
+    '<div class="ed-modal-row" style="margin-bottom:10px">' +
+    '<label style="font-size:.8rem;color:var(--ink-dim);min-width:80px">OPACIDAD</label>' +
+    '<input id="os-op" type="range" min="10" max="100" step="5" value="' + op0 + '" style="flex:1;accent-color:var(--cyan)">' +
+    '<span id="os-opv" style="font:700 12px ui-monospace,monospace;color:var(--ink-dim);min-width:44px;text-align:right">' + op0 + '%</span></div>' +
+    (isBlock ? '<div class="ed-modal-row" style="margin-bottom:10px"><label style="font-size:.8rem;color:var(--ink-dim);min-width:80px">FAKE</label><button class="ed-btn' + (o.fake ? ' ed-accent' : '') + '" id="os-fake" type="button">' + (o.fake ? 'FAKE: ON (atravesable)' : 'FAKE: OFF (sólido)') + '</button></div>' : '') +
+    (isGOP ? '<div class="ed-modal-row" style="margin-bottom:10px"><label style="font-size:.8rem;color:var(--ink-dim);min-width:80px">GRAVEDAD</label><button class="ed-btn" id="os-gup" type="button">↑ NORMAL</button><button class="ed-btn" id="os-gdown" type="button">↓ INVERTIDA</button></div>' : '') +
+    '<p class="ed-modal-note">Los cambios se aplican al instante.</p>');
+  const rot = body.querySelector('#os-rot'), rotv = body.querySelector('#os-rotv');
+  const op = body.querySelector('#os-op'), opv = body.querySelector('#os-opv');
+  function setRot(v){ v = ((Math.round(v) % 360) + 360) % 360; o.rot = v; rot.value = v; rotv.textContent = v + '°'; }
+  rot.addEventListener('input', () => setRot(+rot.value));
+  body.querySelector('#os-r15m').addEventListener('click', () => setRot((o.rot||0) - 15));
+  body.querySelector('#os-r90m').addEventListener('click', () => setRot((o.rot||0) - 90));
+  body.querySelector('#os-r0').addEventListener('click', () => setRot(0));
+  body.querySelector('#os-r90p').addEventListener('click', () => setRot((o.rot||0) + 90));
+  body.querySelector('#os-r15p').addEventListener('click', () => setRot((o.rot||0) + 15));
+  op.addEventListener('input', () => { const v = +op.value; o.op = v / 100; opv.textContent = v + '%'; });
+  if (isBlock){
+    body.querySelector('#os-fake').addEventListener('click', () => {
+      o.fake = !o.fake;
+      const b = body.querySelector('#os-fake');
+      b.classList.toggle('ed-accent', !!o.fake);
+      b.textContent = o.fake ? 'FAKE: ON (atravesable)' : 'FAKE: OFF (sólido)';
+    });
+  }
+  if (isGOP){
+    body.querySelector('#os-gup').addEventListener('click', () => { o.color = 'gUp'; o.gdir = 1; });
+    body.querySelector('#os-gdown').addEventListener('click', () => { o.color = 'gDown'; o.gdir = -1; });
+  }
 }
 function loadIntoEditor(idx){
   const def = PC.LEVELS[idx];
@@ -806,8 +878,15 @@ function drawDbgLive(){
   ctx.globalAlpha = 1;
   ctx.restore();
 }
-function ga(v){ ctx.globalAlpha = v * edOpacity; }
+function ga(v){ ctx.globalAlpha = v * edOpacity * curOp; }
+/* ✔ drawObj con rotación (sobre su centro) + opacidad por objeto */
 function drawObj(o){
+  const s = sizeOf(o);
+  const cx = sx(o.x + s[0]/2), cy = sy(o.y + s[1]/2);
+  const rot = o.rot || 0;
+  curOp = (o.op == null) ? 1 : o.op;
+  ctx.save();
+  if (rot){ ctx.translate(cx, cy); ctx.rotate(rot * Math.PI / 180); ctx.translate(-cx, -cy); }
   ga(1);
   switch (o.t){
     case 'block': {
@@ -842,12 +921,12 @@ function drawObj(o){
       break;
     }
     case 'saw': {
-      const cx = sx(o.x + 0.5), cy = sy(o.y + (o.r||0.5)), r = (o.r||0.5) * ppb;
+      const scx = sx(o.x + 0.5), scy = sy(o.y + (o.r||0.5)), r = (o.r||0.5) * ppb;
       ga(0.4);
-      ctx.drawImage(PC.Res.getGlow('#ff4d5e', 256), cx - r*1.6, cy - r*1.6, r*3.2, r*3.2);
+      ctx.drawImage(PC.Res.getGlow('#ff4d5e', 256), scx - r*1.6, scy - r*1.6, r*3.2, r*3.2);
       ga(1);
       ctx.save();
-      ctx.translate(cx, cy);
+      ctx.translate(scx, scy);
       ctx.rotate(performance.now() / 1000 * 9);
       const teeth = 10;
       ctx.fillStyle = '#c9d6e8';
@@ -868,62 +947,62 @@ function drawObj(o){
       break;
     }
     case 'orb': {
-      const cx = sx(o.x + 0.5), cy = sy(o.y + 0.5), r = ppb * 0.32;
-      const c = C.ORB_COLORS[o.color] || '#ffd23f';
+      const ocx = sx(o.x + 0.5), ocy = sy(o.y + 0.5), r = ppb * 0.32;
+      const c = objColor(o);
       ga(0.6);
-      ctx.drawImage(PC.Res.getGlow(c, 256), cx - r*2.4, cy - r*2.4, r*4.8, r*4.8);
+      ctx.drawImage(PC.Res.getGlow(c, 256), ocx - r*2.4, ocy - r*2.4, r*4.8, r*4.8);
       ga(1);
       ctx.strokeStyle = c; ctx.lineWidth = Math.max(1, ppb * 0.05);
-      ctx.beginPath(); ctx.arc(cx, cy, r*1.25, 0, TAU); ctx.stroke();
-      ctx.fillStyle = c; ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.beginPath(); ctx.arc(cx - r*0.3, cy - r*0.3, r*0.25, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(ocx, ocy, r*1.25, 0, TAU); ctx.stroke();
+      ctx.fillStyle = c; ctx.beginPath(); ctx.arc(ocx, ocy, r, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.beginPath(); ctx.arc(ocx - r*0.3, ocy - r*0.3, r*0.25, 0, TAU); ctx.fill();
       break;
     }
     case 'pad': {
-      const c = C.PAD_COLORS[o.color] || '#ffd23f';
-      const w = ppb * 0.86, h = ppb * 0.32, cx = sx(o.x + 0.5), cy = sy(o.y + 0.18);
+      const c = objColor(o);
+      const w = ppb * 0.86, h = ppb * 0.32, pcx = sx(o.x + 0.5), pcy = sy(o.y + 0.18);
       ga(0.5);
-      ctx.drawImage(PC.Res.getGlow(c, 256), cx - w, cy - h*3, w*2, w*2);
+      ctx.drawImage(PC.Res.getGlow(c, 256), pcx - w, pcy - h*3, w*2, w*2);
       ga(1);
-      ctx.fillStyle = c; rr(ctx, cx - w/2, cy - h/2, w, h, h*0.4); ctx.fill();
+      ctx.fillStyle = c; rr(ctx, pcx - w/2, pcy - h/2, w, h, h*0.4); ctx.fill();
       ctx.fillStyle = '#13233f';
-      ctx.beginPath(); ctx.moveTo(cx, cy - h*1.6); ctx.lineTo(cx - w*0.22, cy - h*0.7); ctx.lineTo(cx + w*0.22, cy - h*0.7); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(pcx, pcy - h*1.6); ctx.lineTo(pcx - w*0.22, pcy - h*0.7); ctx.lineTo(pcx + w*0.22, pcy - h*0.7); ctx.closePath(); ctx.fill();
       break;
     }
     case 'coin': {
-      const cx = sx(o.x + 0.5), cy = sy(o.y + 0.5), r = ppb * 0.3;
+      const ccx = sx(o.x + 0.5), ccy = sy(o.y + 0.5), r = ppb * 0.3;
       ga(0.7);
-      ctx.drawImage(PC.Res.getGlow('#ffd23f', 256), cx - r*1.7, cy - r*1.7, r*3.4, r*3.4);
+      ctx.drawImage(PC.Res.getGlow('#ffd23f', 256), ccx - r*1.7, ccy - r*1.7, r*3.4, r*3.4);
       ga(1);
-      ctx.fillStyle = COL.coin; ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fill();
+      ctx.fillStyle = COL.coin; ctx.beginPath(); ctx.arc(ccx, ccy, r, 0, TAU); ctx.fill();
       ctx.strokeStyle = '#b8860b'; ctx.lineWidth = Math.max(1, ppb * 0.05); ctx.stroke();
-      ctx.fillStyle = '#fff3c4'; ctx.beginPath(); ctx.arc(cx, cy, r*0.5, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff3c4'; ctx.beginPath(); ctx.arc(ccx, ccy, r*0.5, 0, TAU); ctx.fill();
       break;
     }
     case 'portal': {
       const col = (window.PC.Portals && PC.Portals.color) ? PC.Portals.color(o.mode) : (o.mode === 'ship' ? COL.ship : COL.cube);
       const hh = o.h || 3;
-      const cx = sx(o.x + 0.5), top = sy(o.y + hh), h = hh * ppb;
+      const pcx = sx(o.x + 0.5), top = sy(o.y + hh), h = hh * ppb;
       ctx.save();
-      ctx.translate(cx, top + h/2);
+      ctx.translate(pcx, top + h/2);
       if (PC.Res.drawPortal) PC.Res.drawPortal(ctx, { color: col, icon: o.mode, pulse: 0.7, h: h });
       ctx.restore();
       break;
     }
     case 'grav': {
       const hh = o.h || 5;
-      const cx = sx(o.x + 0.5), top = sy(o.y + hh), h = hh * ppb;
+      const gcx = sx(o.x + 0.5), top = sy(o.y + hh), h = hh * ppb;
       ctx.save();
-      ctx.translate(cx, top + h/2);
+      ctx.translate(gcx, top + h/2);
       if (PC.Res.drawGravPortal) PC.Res.drawGravPortal(ctx, o.dir, o.dir < 0 ? '#ff5edb' : '#5e9dff', 0.7, hh);
       ctx.restore();
       break;
     }
     case 'speed': {
       const hh = o.h || 3;
-      const cx = sx(o.x + 0.5), top = sy(o.y + hh), h = hh * ppb;
+      const scx2 = sx(o.x + 0.5), top = sy(o.y + hh), h = hh * ppb;
       ctx.save();
-      ctx.translate(cx, top + h/2);
+      ctx.translate(scx2, top + h/2);
       if (PC.Res.drawSpeedPortal) PC.Res.drawSpeedPortal(ctx, o.mult, C.SPEED_COLORS[String(o.mult)] || '#35e0ff', 0.7, hh);
       ctx.restore();
       break;
@@ -956,6 +1035,8 @@ function drawObj(o){
       break;
     }
   }
+  ctx.restore();
+  curOp = 1;
 }
 function drawCursor(){
   const t = curTool();
@@ -1056,7 +1137,17 @@ function draw(time){
   ctx.globalAlpha = 1;
   drawPlayheadAndMeta();
   if (cursor.inside) drawCursor();
-  if (selObj) drawHandles(selObj);
+  if (selObj){
+    drawHandles(selObj);
+    const gp = gearPos(selObj);
+    ctx.save();
+    ctx.fillStyle = 'rgba(13,32,62,.95)';
+    ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(gp.x, gp.y, 12, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd23f'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('⚙', gp.x, gp.y + 1);
+    ctx.restore();
+  }
   if (msgT > time){
     ctx.fillStyle = 'rgba(255,210,63,.95)';
     ctx.font = '700 13px ui-monospace, monospace';
@@ -1144,6 +1235,11 @@ function onDown(e){
   }
   const t = curTool();
   if (t.id === 'move'){
+    /* ✔ clic al engranaje = panel de ajustes */
+    if (selObj){
+      const gp = gearPos(selObj);
+      if (near(px, py, gp.x, gp.y)){ openObjSettings(selObj); return; }
+    }
     const hh = selObj ? hitHandle(selObj, px, py) : null;
     if (hh){
       drag.active = true; drag.button = 0; drag.mode = 'resize'; drag.handle = hh; drag.moving = selObj;
@@ -1253,7 +1349,6 @@ function onKey(e){
   if (modalOpen){ if (e.code === 'Escape'){ e.preventDefault(); closeModal(); } return; }
   if (e.code === 'Escape'){ e.preventDefault(); selObj = null; PC.Game.toMenu(); return; }
   if (e.code === 'Enter'){ e.preventDefault(); togglePlaytest(); return; }
-  /* ✔ categorias con 1-5 (toggle) */
   const di = ['Digit1','Digit2','Digit3','Digit4','Digit5'].indexOf(e.code);
   if (di >= 0){ e.preventDefault(); toggleCat(CATS[di]); return; }
   if (e.code === 'Delete' || e.code === 'Backspace'){
@@ -1275,7 +1370,6 @@ function nudgeSize(dir){
     o.h = Math.max(2, (o.h||3) + dir);
   }
 }
-/* ✔ paleta por categorias: botones + herramientas ocultas hasta abrir */
 function buildPalette(){
   elCats.innerHTML = '';
   for (const cat of CATS){
@@ -1344,7 +1438,9 @@ function paintIcon(cv, id){
     case 'spikeDown': triUp(g, 20, 8, 30, COL.spike); break;
     case 'saw': g.fillStyle = COL.saw; g.beginPath(); g.arc(20, 20, 12, 0, TAU); g.fill(); g.fillStyle = '#0e2240'; g.beginPath(); g.arc(20, 20, 4, 0, TAU); g.fill(); break;
     case 'orbY': case 'orbP': case 'orbR': { const col = C.ORB_COLORS[id === 'orbY' ? 'yellow' : id === 'orbP' ? 'pink' : 'red']; g.strokeStyle = col; g.beginPath(); g.arc(20, 20, 13, 0, TAU); g.stroke(); g.fillStyle = col; g.beginPath(); g.arc(20, 20, 9, 0, TAU); g.fill(); break; }
+    case 'orbGU': case 'orbGD': { const col = id === 'orbGU' ? '#5e9dff' : '#ff5edb'; const up = id === 'orbGU'; g.strokeStyle = col; g.beginPath(); g.arc(20, 20, 13, 0, TAU); g.stroke(); g.fillStyle = col; g.beginPath(); g.arc(20, 20, 9, 0, TAU); g.fill(); g.fillStyle = '#fff'; g.beginPath(); if (up){ g.moveTo(20, 13); g.lineTo(15, 20); g.lineTo(25, 20); } else { g.moveTo(20, 27); g.lineTo(15, 20); g.lineTo(25, 20); } g.closePath(); g.fill(); break; }
     case 'padY': case 'padP': { const col = C.PAD_COLORS[id === 'padY' ? 'yellow' : 'pink']; g.fillStyle = col; rr(g, 8, 22, 24, 8, 4); g.fill(); g.fillStyle = '#13233f'; g.beginPath(); g.moveTo(20, 12); g.lineTo(14, 20); g.lineTo(26, 20); g.closePath(); g.fill(); break; }
+    case 'padGU': case 'padGD': { const col = id === 'padGU' ? '#5e9dff' : '#ff5edb'; const up = id === 'padGU'; g.fillStyle = col; rr(g, 8, 24, 24, 8, 4); g.fill(); g.fillStyle = '#fff'; g.beginPath(); if (up){ g.moveTo(20, 10); g.lineTo(14, 18); g.lineTo(26, 18); } else { g.moveTo(20, 20); g.lineTo(14, 12); g.lineTo(26, 12); } g.closePath(); g.fill(); break; }
     case 'coin': g.fillStyle = COL.coin; g.beginPath(); g.arc(20, 20, 10, 0, TAU); g.fill(); g.strokeStyle = '#b8860b'; g.stroke(); break;
     case 'gravDown': capIcon(g, COL.grav, 'down'); break;
     case 'gravUp':  capIcon(g, COL.grav, 'up'); break;
@@ -1466,7 +1562,7 @@ function buildEditorDOM(){
   const tw = document.createElement('span');
   tw.className = 'ed-toolwrap';
   tw.style.overflow = 'hidden'; tw.style.textOverflow = 'ellipsis'; tw.style.whiteSpace = 'nowrap'; tw.style.minWidth = '0';
-  tw.innerHTML = 'Herramienta: <b id="ed-tool">PINCHO</b> · <span style="color:var(--ink-dim)">1-5 categorías · MOVER: clic = seleccionar · arrastrar = mover</span>';
+  tw.innerHTML = 'Herramienta: <b id="ed-tool">PINCHO</b> · <span style="color:var(--ink-dim)">1-5 categorías · MOVER: clic = seleccionar · ⚙ = ajustes</span>';
   elTool = tw.querySelector('#ed-tool');
   center.appendChild(tw);
   const right = document.createElement('div');

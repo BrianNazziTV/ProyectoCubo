@@ -1,20 +1,49 @@
 /* ════════════════════════════════════════════
-PROYECTO CUBO · player.js  [ORBES/PADS DE GRAVEDAD + ROTACIÓN]
-· ORBE G↑/G↓: click dentro del radio → invierte/normaliza gravedad.
-· PAD G↑/G↓: al pisarlo → cambia gravedad.
-· ROTACIÓN: bloques con hitbox rotada (exacta a 90°, AABB aprox. al resto),
-  pinchos con triángulo rotado.
-· Mantiene: triggers COL/CAM, show/hide, orbes con buffer, pads, fake.
+PROYECTO CUBO · player.js  [CONSOLIDADO ESTABLE]
+· MÚSICA EN RAÍZ: shim del constructor Audio (solo nombre de archivo).
+· CÁMARA estilo GD: quieta al inicio, follow al llegar a ~1/3.
+· ORBES click-only: mantener apretado NO los activa.
+· ORBES/PADS de gravedad (gUp azul / gDown fucsia).
+· FAKE: bloques con fake:true se atraviesan.
+· ROTACIÓN: colisión de bloques/pinchos rotados.
+· Mantiene: 6 modos, triggers COL/CAM, show/hide, pads, speed, grav.
 ════════════════════════════════════════════ */
 window.PC = window.PC || {};
+
+/* ── SHIM DE RUTAS DE AUDIO (mp3 al lado del index) ── */
+(function(){
+  try {
+    var desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    if (!desc) return;
+    var Orig = window.Audio;
+    function RootAudio(){
+      var el = new Orig();
+      try {
+        Object.defineProperty(el, 'src', {
+          get: function(){ return desc.get.call(el); },
+          set: function(v){
+            if (typeof v === 'string' && !/^(blob:|data:|https?:)/.test(v)){
+              v = v.split('/').pop();
+            }
+            desc.set.call(el, v);
+          }
+        });
+      } catch (e) {}
+      return el;
+    }
+    RootAudio.prototype = Orig.prototype;
+    window.Audio = RootAudio;
+  } catch (e) {}
+})();
+
 PC.Player = (function(){
 'use strict';
 const C = PC.CONFIG, U = PC.utils;
 const CUBE_ROT_SPEED = 3.9, CUBE_SNAP_SPEED = 18;
 const CUBE_COYOTE_FRAMES = 1, CUBE_JUMP_BUFFER = 1;
-const ORB_PRESS_BUFFER = 0.25;
 const CAM_MARGIN = 4, CAM_SPEED = 90, CAM_SPEED_SHIP = 120;
 const CAM_X_FRAC = (C.CAM_X_FRAC != null) ? C.CAM_X_FRAC : 0.35;
+const CAM_ENTRY  = (C.CAM_ENTRY  != null) ? C.CAM_ENTRY  : 2;
 const P = {
   x:0, y:0, vx:C.SPEED, vy:0, py:0,
   mode:'cube', grounded:true, grav:1, dir:1,
@@ -23,7 +52,7 @@ const P = {
   _wasGrounded:true, _prevHeld:false, _slide:false,
   jumping:false, canJump:true, hasJumped:false,
   jumpPressed:false, jumpHeld:false, jumpReleased:false,
-  _coyote:0, _jumpBuf:0, _pressTimer:0,
+  _coyote:0, _jumpBuf:0,
 };
 const S = C.PLAYER_SIZE;
 const DBG_MAX_RUNS = 2, DBG_MAX_PTS = 700;
@@ -51,10 +80,17 @@ function hitRect(b){
   const w = b.w*c + b.h*s, h = b.w*s + b.h*c;
   return { x:cx - w/2, y:cy - h/2, w, h };
 }
+/* ── cámara GD: clamp de inicio ── */
+function camMinX(){
+  const lvl = PC.G.level;
+  const sp = (lvl && lvl.spawn) ? lvl.spawn.x : -4;
+  return sp + S/2 + CAM_ENTRY;
+}
 function camTargetX(){
   const w = (PC.Render && PC.Render.W) ? PC.Render.W : 800;
   const frac = (P.dir === -1) ? (1 - CAM_X_FRAC) : CAM_X_FRAC;
-  return P.x + S/2 - (w * frac) / C.BLOCK;
+  const follow = P.x + S/2 - (w * frac) / C.BLOCK;
+  return Math.max(follow, camMinX());
 }
 function reset(){
   const lvl = PC.G.level;
@@ -64,7 +100,7 @@ function reset(){
   P.rot = 0; P.tilt = 0; P.sqx = 1; P.sqy = 1; P.dead = false;
   P.trail.length = 0;
   P._dustAcc = 0; P._wasGrounded = true; P._prevHeld = false; P._dbgTick = 0;
-  P._slide = false; P._pressTimer = 0;
+  P._slide = false;
   P.jumping = false; P.canJump = true; P.hasJumped = false;
   P.jumpPressed = false; P.jumpHeld = false; P.jumpReleased = false;
   P._coyote = 0; P._jumpBuf = 0;
@@ -85,8 +121,6 @@ function step(dt){
   const bufMax = CUBE_JUMP_BUFFER;
   if (jp) P._jumpBuf = bufMax;
   else if (P._jumpBuf > 0) P._jumpBuf--;
-  if (jp) P._pressTimer = ORB_PRESS_BUFFER;
-  else if (P._pressTimer > 0) P._pressTimer -= dt;
   P.py = P.y;
   P.x += P.vx * P.dir * dt;
   const groundedStart = P.grounded;
@@ -101,7 +135,7 @@ function step(dt){
   collideBlocks(lvl);
   if (!P.dead) collideHazards(lvl);
   if (!P.dead) collidePickups(lvl);
-  if (!P.dead) collideTriggers(lvl);
+  if (!P.dead) collideTriggers(lvl, jp);
   if (P.dead) return;
   if (P.mode === 'cube') PC.CubeFeel.settle(P, dt);
   else if (P.mode === 'ball') PC.BallFeel.settle(P, dt);
@@ -188,10 +222,10 @@ function spikeTri(s){
   else            { ax = s.x; ay = s.y+1; bx = s.x+1; by = s.y+1; cx = s.x+0.5; cy = s.y; }
   if (s.rot){
     const rad = s.rot * Math.PI/180;
-    const gx = (ax+bx+cx)/3, gy = (ay+by+cy)/3;
-    let p = rotPt(ax, ay, gx, gy, rad); ax = p[0]; ay = p[1];
-    p = rotPt(bx, by, gx, gy, rad); bx = p[0]; by = p[1];
-    p = rotPt(cx, cy, gx, gy, rad); cx = p[0]; cy = p[1];
+    const gx0 = (ax+bx+cx)/3, gy0 = (ay+by+cy)/3;
+    let p = rotPt(ax, ay, gx0, gy0, rad); ax = p[0]; ay = p[1];
+    p = rotPt(bx, by, gx0, gy0, rad); bx = p[0]; by = p[1];
+    p = rotPt(cx, cy, gx0, gy0, rad); cx = p[0]; cy = p[1];
   }
   const f = 1 - C.SPIKE_FORGIVE;
   const gx = (ax+bx+cx)/3, gy = (ay+by+cy)/3;
@@ -265,9 +299,10 @@ function collidePickups(lvl){
     }
   }
 }
-function collideTriggers(lvl){
+function collideTriggers(lvl, jp){
   const cx = P.x + S/2, cy = P.y + S/2;
-  /* ── ORBES (salto + gravedad) ── */
+  /* ── ORBES: click-only + gravedad ── */
+  let orbConsumed = false;
   for (const o of lvl.orbs){
     if (o._hidden) continue;
     if (o.x > P.x + 2 || o.x + 1 < P.x - 2) continue;
@@ -276,8 +311,8 @@ function collideTriggers(lvl){
     if (dx*dx + dy*dy >= C.ORB_RADIUS * C.ORB_RADIUS){ o._used = false; continue; }
     if (o._used || P.grounded) continue;
     if (o.color === 'gUp' || o.color === 'gDown'){
-      if (P._pressTimer > 0){
-        o._used = true; P._pressTimer = 0;
+      if (jp && !orbConsumed){
+        o._used = true; orbConsumed = true;
         P.grav = (o.gdir != null) ? o.gdir : (o.color === 'gUp' ? 1 : -1);
         P.vy = 0; P.grounded = false; P.hasJumped = true;
         PC.Audio.sfx.grav();
@@ -286,8 +321,8 @@ function collideTriggers(lvl){
       }
       continue;
     }
-    if (P._pressTimer > 0){
-      o._used = true; P._pressTimer = 0;
+    if (jp && !orbConsumed){
+      o._used = true; orbConsumed = true;
       P.vy = C.JUMP_V * (C.ORB_FACTOR[o.color] || 1) * P.grav;
       P.grounded = false; P.hasJumped = true; P.jumping = true;
       P.sqx = 0.8; P.sqy = 1.25;
@@ -296,7 +331,7 @@ function collideTriggers(lvl){
       PC.particles.sparkle(ox * C.BLOCK, -oy * C.BLOCK, orbCol(o));
     }
   }
-  /* ── PADS (salto + gravedad) ── */
+  /* ── PADS: salto + gravedad ── */
   for (const p of lvl.pads){
     if (p._hidden) continue;
     if (p.x > P.x + 2 || p.x + 1 < P.x - 2) continue;
